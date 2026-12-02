@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Drumovie</title>
+<meta name="theme-color" content="#151517">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Drumovie">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>Drumovie</h1>
+  <button id="btnSettings" class="icon-btn" aria-label="設定">設定</button>
+</header>
+
+<main>
+  <!-- ステップ表示 -->
+  <ol class="steps" id="steps">
+    <li data-step="1">動画</li><li data-step="2">撮り方</li><li data-step="3">確認</li><li data-step="4">書き出し</li>
+  </ol>
+
+  <!-- 1. 動画を選ぶ -->
+  <section id="secHome" class="screen">
+    <div class="today card">
+      <canvas id="todayCanvas" width="240" height="240"></canvas>
+      <div class="today-info">
+        <div class="muted small" id="todayDate"></div>
+        <div class="today-name" id="todayName"></div>
+        <div class="small" id="todayReason"></div>
+        <div class="badge rare" id="todayRare" hidden>レア</div>
+        <button id="btnPickChar" class="link-btn">選び直す</button>
+      </div>
+    </div>
+    <label class="big-btn primary" for="fileInput">動画を選ぶ</label>
+    <input type="file" id="fileInput" accept="video/*" hidden>
+    <p class="muted small center">動画はこの端末の中だけで処理します。どこにもアップロードしません。</p>
+  </section>
+
+  <!-- 2. 撮り方 -->
+  <section id="secMode" class="screen" hidden>
+    <p class="small muted" id="videoInfo"></p>
+    <p id="modeGuess" class="guess">揺れ具合を調べています…</p>
+    <div class="mode-cards">
+      <label class="mode-card"><input type="radio" name="mode" value="fixed">
+        <b>固定</b><span>譜面台に置いて撮影。顔が画面に入ったときだけキャラを出す</span></label>
+      <label class="mode-card"><input type="radio" name="mode" value="pov">
+        <b>POV</b><span>首にかけて一人称で撮影。鏡やシンバルへの映り込みを隠す</span></label>
+    </div>
+    <div class="card opts">
+      <label class="row"><span>本人の顔を隠す</span><input type="checkbox" id="optHideSelf"></label>
+      <label class="row"><span>映り込み（鏡・シンバル）を隠す</span><input type="checkbox" id="optHideRefl" checked></label>
+      <label class="row"><span>解析の細かさ</span>
+        <select id="optPrecision"><option value="standard">標準</option><option value="high">高精度（遅い）</option></select></label>
+    </div>
+    <button id="btnAnalyze" class="big-btn primary">顔を探す</button>
+    <button id="btnBackHome" class="link-btn center-block">別の動画を選ぶ</button>
+  </section>
+
+  <!-- 解析中 -->
+  <section id="secAnalyze" class="screen" hidden>
+    <p class="center">顔を探しています…</p>
+    <div class="progress"><div id="anaBar"></div></div>
+    <p class="center small muted" id="anaText">準備中</p>
+    <button id="btnCancelAnalyze" class="link-btn center-block">中止</button>
+  </section>
+
+  <!-- 3. 確認・修正 -->
+  <section id="secEdit" class="screen" hidden>
+    <div class="stage-wrap"><canvas id="stage"></canvas></div>
+    <div class="transport">
+      <button id="btnPlay" class="icon-btn wide">再生</button>
+      <button id="btnStepBack" class="icon-btn" aria-label="1コマ戻る">◀</button>
+      <button id="btnStepFwd" class="icon-btn" aria-label="1コマ進む">▶</button>
+      <span id="timeText" class="mono small">0:00.0</span>
+      <button id="btnMute" class="icon-btn">音あり</button>
+    </div>
+    <input type="range" id="seek" min="0" max="1000" value="0" step="1">
+    <div id="timeline" class="timeline"></div>
+
+    <div class="tools">
+      <button id="btnAddFix" class="chip">＋固定キャラ</button>
+      <button id="btnAddRect" class="chip">＋塗りつぶし四角</button>
+      <label class="chip toggle"><input type="checkbox" id="edHideSelf"> 本人</label>
+      <label class="chip toggle"><input type="checkbox" id="edHideRefl"> 映り込み</label>
+    </div>
+
+    <div id="selPanel" class="card sel" hidden>
+      <div class="sel-head"><b id="selTitle"></b><button id="selClose" class="link-btn">閉じる</button></div>
+      <div class="small" id="selRange"></div>
+      <div class="sel-btns">
+        <button id="selStart" class="chip">開始＝今</button>
+        <button id="selEnd" class="chip">終了＝今</button>
+        <button id="selToEnd" class="chip">最後まで</button>
+        <button id="selFix" class="chip">この範囲で固定</button>
+        <button id="selDisable" class="chip warn">この顔を隠さない</button>
+        <button id="selDelete" class="chip warn">削除</button>
+      </div>
+      <p class="small muted" id="selHelp"></p>
+    </div>
+
+    <h2 class="h2">確認リスト <span id="issueCount" class="badge"></span></h2>
+    <p class="small muted">検出が怪しかった場所です。タップで移動して確認し、問題なければチェック。</p>
+    <ul id="issueList" class="issues"></ul>
+
+    <button id="btnToExport" class="big-btn primary">書き出しへ</button>
+  </section>
+
+  <!-- 4. 書き出し -->
+  <section id="secExport" class="screen" hidden>
+    <div class="card">
+      <p>1080×1920（縦 9:16）・MP4 で書き出します。</p>
+      <p class="small muted" id="exportNote"></p>
+    </div>
+    <button id="btnExport" class="big-btn primary">書き出す</button>
+    <div id="expProgressWrap" hidden>
+      <div class="progress"><div id="expBar"></div></div>
+      <p class="center small muted" id="expText"></p>
+      <button id="btnCancelExport" class="link-btn center-block">中止</button>
+    </div>
+    <div id="expResult" hidden>
+      <video id="resultVideo" controls playsinline></video>
+      <p class="small muted center" id="resultInfo"></p>
+      <button id="btnShare" class="big-btn primary">共有（TikTok へ）</button>
+      <button id="btnSave" class="big-btn">ファイルに保存</button>
+    </div>
+    <button id="btnBackEdit" class="link-btn center-block">確認に戻る</button>
+    <button id="btnRestart" class="link-btn center-block">最初から</button>
+  </section>
+</main>
+
+<video id="srcVideo" playsinline muted preload="auto" class="hidden-video"></video>
+
+<!-- 設定 -->
+<dialog id="dlgSettings">
+  <form method="dialog" class="dlg">
+    <h2 class="h2">設定</h2>
+    <fieldset>
+      <legend>日替わりキャラ</legend>
+      <label class="row"><span>決め方</span>
+        <select id="setDailyMode"><option value="cycle">順番（6日で一周）</option><option value="random">ランダム（毎日）</option></select></label>
+    </fieldset>
+    <fieldset>
+      <legend>特別な日</legend>
+      <ul id="specialList" class="special-list"></ul>
+      <div class="special-add">
+        <input type="date" id="spDate">
+        <select id="spChar"></select>
+        <label class="small"><input type="checkbox" id="spYearly" checked> 毎年</label>
+        <button type="button" id="spAdd" class="chip">追加</button>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>隅の文字</legend>
+      <label class="row"><span>表示する</span><input type="checkbox" id="setLogoOn"></label>
+      <label class="row"><span>文字</span><input type="text" id="setLogoText" maxlength="40" placeholder="例：@your_id"></label>
+      <label class="row"><span>位置</span>
+        <select id="setLogoPos"><option value="tl">左上</option><option value="tr">右上</option><option value="bl">左下</option><option value="br">右下</option></select></label>
+    </fieldset>
+    <div class="dlg-foot"><button class="big-btn primary" value="ok">閉じる</button></div>
+  </form>
+</dialog>
+
+<!-- 今日のキャラを選び直す -->
+<dialog id="dlgPick">
+  <form method="dialog" class="dlg">
+    <h2 class="h2">今日のキャラ</h2>
+    <div id="pickGrid" class="pick-grid"></div>
+    <div class="dlg-foot">
+      <button type="button" id="pickReset" class="link-btn">自動に戻す</button>
+      <button class="big-btn" value="cancel">閉じる</button>
+    </div>
+  </form>
+</dialog>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
