@@ -248,6 +248,23 @@ export function drawCharacter(ctx, id, o) {
   ctx.restore();
 }
 
+/** スタンプ用：顔の範囲（赤い楕円）の中心を (cx,cy) に、scale 倍・rot ラジアン回転で描く（動かない絵） */
+export const STAMP_BASE_WIDTH = 94; // 頭の本体の幅（SVG単位）。スタンプの「大きさ」はこの幅
+export function drawCharacterAt(ctx, id, cx, cy, scale, rot, rare) {
+  const ch = CHARACTERS[id];
+  if (!ch) return;
+  const map = rare && RARE_PALETTES[id] ? RARE_PALETTES[id].map : null;
+  const c = map ? (col) => map[col] || col : (col) => col;
+  const s = { c, fx: 0, fy: 0, blink: 0, mouth: 0, t: 0, react: {} };
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(rot || 0);
+  ctx.scale(scale, scale);
+  ctx.translate(-ch.center[0], -ch.center[1]);
+  ch.draw(ctx, s);
+  ctx.restore();
+}
+
 /** アイコンやカード用：キャラを指定サイズの枠の中央に描く */
 export function drawCharacterCard(ctx, id, x, y, size, opts = {}) {
   const ch = CHARACTERS[id];

@@ -133,6 +133,10 @@ export async function estimateShootingMode(v) {
     for (let i = 0; i < W * H; i++) g[i] = im.data[i * 4] * 0.3 + im.data[i * 4 + 1] * 0.59 + im.data[i * 4 + 2] * 0.11;
     return g;
   };
+  // 平均の明るさ（背景の暗さ調整の自動量に使う）
+  let lumaSum = 0, lumaN = 0;
+  for (const im of imgs) { if (!im) continue; const g = gray(im); for (let i = 0; i < g.length; i++) lumaSum += g[i] / 255; lumaN += g.length; }
+  const luma = lumaN ? lumaSum / lumaN : null;
   let shiftSum = 0, diffSum = 0, n = 0;
   for (let k = 0; k + 1 < imgs.length; k += 2) {
     if (!imgs[k] || !imgs[k + 1]) continue;
@@ -152,9 +156,9 @@ export async function estimateShootingMode(v) {
     diffSum += zero;
     n++;
   }
-  if (!n) return { mode: 'fixed', shake: 0 };
+  if (!n) return { mode: 'fixed', shake: 0, luma };
   const shift = shiftSum / n, diff = diffSum / n;
   // 固定：背景が止まっていて差分が小さい。POV：全体がずれる／差分が大きい
   const shake = shift * 1.0 + diff / 12;
-  return { mode: shake > 1.2 ? 'pov' : 'fixed', shake, shift, diff };
+  return { mode: shake > 1.2 ? 'pov' : 'fixed', shake, shift, diff, luma };
 }

@@ -2,9 +2,14 @@ import { CHARACTERS, CHAR_ORDER, RARE_PALETTES, drawCharacterCard } from './char
 import { loadSettings, saveSettings } from './storage.js';
 import { todaysCharacter, tokyoDateString } from './daily.js';
 import { openVideo, closeVideo, estimateShootingMode } from './media.js';
-import { analyzeVideo } from './detect.js';
-import { buildTracks, buildIssues, coversAt } from './track.js';
 import { drawOverlay } from './render.js';
+import {
+  createStamp, cloneStamp, valueAt, ensureKey, keyAt, deleteKey, visibleAt,
+  hitStamp, handlePos, clampSize, STAMP,
+} from './stamps.js';
+import { Darkener, DARK } from './background.js';
+import { analyzeDepth } from './depth.js';
+import { findFirstHit, HIT } from './audio.js';
 import { exportVideo, shareOrSave, saveFile, webCodecsAvailable } from './export.js';
 
 const $ = (id) => document.getElementById(id);
@@ -14,21 +19,22 @@ const S = {
   daily: null,
   video: null,
   mode: 'fixed',
-  model: null,
-  issues: [],
-  edits: [],
-  nextEditId: 1,
-  opts: { hideSelf: true, hideReflections: true },
-  selected: null,
+  luma: null,
+  stamps: [],
+  selectedId: null,
+  darkener: null,
+  bg: { enabled: true, strength: DARK.DEFAULT_STRENGTH, polygon: null, depth: null, depthRunning: null },
+  trim: { enabled: true, hit: null, lead: HIT.DEFAULT_LEAD, manual: null, status: 'idle' },
   result: null,
   abort: null,
+  tab: 'stamp',
 };
 
 // ---------- 共通 ----------
 function fmt(t) {
   if (!isFinite(t)) t = 0;
   const m = Math.floor(t / 60), s = t - m * 60;
-  return `${m}:${s.toFixed(1).padStart(4, '0')}`;
+  return `${m}:${s.toFixed(2).padStart(5, '0')}`;
 }
 function show(id, step) {
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
@@ -47,23 +53,47 @@ async function keepAwake(on) {
     else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
   } catch { /* 対応していない端末は無視 */ }
 }
+function charName(id) { return id === 'all' ? '全員集合' : CHARACTERS[id].name; }
+const dur = () => (S.video ? S.video.duration : 0);
+const fps = () => (S.video ? S.video.fps : 30);
+
+function trimStart() {
+  const tr = S.trim;
+  if (!tr.enabled) return 0;
+  if (tr.manual != null) return tr.manual;
+  if (tr.hit == null) return 0;
+  return Math.max(0, tr.hit - tr.lead);
+}
+
 function scene() {
   return {
-    model: S.model, edits: S.edits, opts: S.opts,
+    stamps: S.stamps,
     daily: { char: S.daily.char, rare: S.daily.rare },
     logo: S.settings.logo,
-    react: null, // 第2段階：音への反応
+    darkener: S.darkener,
+    dark: {
+      enabled: S.bg.enabled,
+      mode: S.mode,
+      strength: S.bg.strength,
+      luma: S.luma,
+      depth: S.bg.depth,
+    },
   };
 }
 
 // ---------- 今日のキャラ ----------
-function charName(id) { return id === 'all' ? '全員集合' : CHARACTERS[id].name; }
 function drawCard(canvas, id, rare) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   if (id === 'all') {
     const cell = canvas.width / 3;
     CHAR_ORDER.forEach((cid, i) => drawCharacterCard(ctx, cid, (i % 3) * cell, Math.floor(i / 3) * cell + cell * 0.5, cell, { rare }));
+  } else if (id === 'rect') {
+    const s = canvas.width;
+    ctx.fillStyle = '#141414';
+    ctx.fillRect(s * 0.25, s * 0.2, s * 0.5, s * 0.6);
+    ctx.strokeStyle = '#666'; ctx.lineWidth = Math.max(1, s / 60);
+    ctx.strokeRect(s * 0.25, s * 0.2, s * 0.5, s * 0.6);
   } else {
     drawCharacterCard(ctx, id, 0, 0, canvas.width, { rare });
   }
@@ -76,9 +106,9 @@ function refreshToday() {
   const reasons = { cycle: '順番', random: 'ランダム', special: '特別な日' + (d.note ? `：${d.note}` : ''), manual: '手動で選択' };
   $('todayReason').textContent = reasons[d.reason] || '';
   $('todayRare').hidden = !d.rare;
-  if (d.rare && d.char !== 'all') $('todayRare').textContent = `レア：${RARE_PALETTES[d.char].label}`;
-  else $('todayRare').textContent = 'レア色';
+  $('todayRare').textContent = d.rare && d.char !== 'all' ? `レア：${RARE_PALETTES[d.char].label}` : 'レア色';
   drawCard($('todayCanvas'), d.char, d.rare);
+  buildAddStrip();
 }
 
 function openPicker() {
@@ -106,9 +136,9 @@ $('btnPickChar').onclick = openPicker;
 $('pickReset').onclick = () => { S.settings.todayOverride = null; persist(); refreshToday(); $('dlgPick').close(); };
 
 // ---------- 設定 ----------
-function fillCharSelect(sel) {
+function fillCharSelect(sel, withAll) {
   sel.innerHTML = '';
-  for (const id of [...CHAR_ORDER, 'all']) {
+  for (const id of [...CHAR_ORDER, ...(withAll ? ['all'] : [])]) {
     const o = document.createElement('option');
     o.value = id; o.textContent = charName(id);
     sel.append(o);
@@ -123,11 +153,12 @@ function renderSpecialList() {
   S.settings.specialDays.forEach((sp, i) => {
     const li = document.createElement('li');
     const label = sp.date.length === 5 ? `毎年 ${Number(sp.date.slice(0, 2))}/${Number(sp.date.slice(3))}` : sp.date;
-    li.innerHTML = `<span>${label}：${charName(sp.char)}</span>`;
+    const span = document.createElement('span');
+    span.textContent = `${label}：${charName(sp.char)}`;
     const del = document.createElement('button');
     del.type = 'button'; del.className = 'link-btn'; del.textContent = '削除';
     del.onclick = () => { S.settings.specialDays.splice(i, 1); persist(); renderSpecialList(); refreshToday(); };
-    li.append(del);
+    li.append(span, del);
     ul.append(li);
   });
 }
@@ -137,7 +168,7 @@ $('btnSettings').onclick = () => {
   $('setLogoOn').checked = s.logo.enabled;
   $('setLogoText').value = s.logo.text;
   $('setLogoPos').value = s.logo.position;
-  fillCharSelect($('spChar'));
+  fillCharSelect($('spChar'), true);
   $('spDate').value = tokyoDateString();
   renderSpecialList();
   $('dlgSettings').showModal();
@@ -163,12 +194,15 @@ $('fileInput').onchange = async (e) => {
   const file = e.target.files && e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  refreshToday(); // 日付が変わっていた場合に備えて
+  refreshToday();
+  if (S.abort) S.abort.abort();
   closeVideo(S.video);
-  S.video = null; S.model = null; S.edits = []; S.issues = []; S.selected = null;
+  S.video = null; S.stamps = []; S.selectedId = null; S.luma = null;
+  S.bg = { enabled: true, strength: DARK.DEFAULT_STRENGTH, polygon: null, depth: null, depthRunning: null };
+  S.trim = { enabled: true, hit: null, lead: HIT.DEFAULT_LEAD, manual: null, status: 'idle' };
   show('secMode', 2);
   $('modeGuess').textContent = '動画を読み込んでいます…';
-  $('btnAnalyze').disabled = true;
+  $('btnToEdit').disabled = true;
   try {
     S.video = await openVideo(file, videoEl);
   } catch (err) {
@@ -178,100 +212,81 @@ $('fileInput').onchange = async (e) => {
   }
   const v = S.video;
   $('videoInfo').textContent = `${file.name}　${v.width}×${v.height}　${fmt(v.duration)}　${Math.round(v.fps)}fps` + (v.canDecode ? '' : '（互換モード）');
-  $('optPrecision').value = S.settings.precision;
-  $('modeGuess').textContent = '揺れ具合を調べています…';
+  S.darkener = new Darkener(v.width, v.height);
+  S.darkener.init(); // 人物切り抜きモデルを先に読み込んでおく
   setMode('fixed');
+  $('modeGuess').textContent = '揺れ具合を調べています…';
   try {
     const g = await estimateShootingMode(v);
+    S.luma = g.luma;
     setMode(g.mode);
     $('modeGuess').textContent = `推測：${g.mode === 'fixed' ? '固定（揺れが少ない）' : 'POV（よく揺れている）'}。違っていたら選び直してください。`;
   } catch (err) {
     console.warn(err);
     $('modeGuess').textContent = '撮り方を推測できませんでした。選んでください。';
   }
-  $('btnAnalyze').disabled = false;
+  $('btnToEdit').disabled = false;
 };
 
 function setMode(mode) {
   S.mode = mode;
   for (const r of document.querySelectorAll('input[name=mode]')) r.checked = r.value === mode;
-  $('optHideSelf').checked = mode === 'fixed';
-  $('optHideSelf').disabled = mode === 'pov';
-  $('optHideSelf').closest('.row').classList.toggle('muted', mode === 'pov');
-  $('optHideRefl').checked = true;
+  for (const b of document.querySelectorAll('.segbtn')) b.classList.toggle('on', b.dataset.mode === mode);
 }
 for (const r of document.querySelectorAll('input[name=mode]')) r.onchange = () => setMode(r.value);
 $('btnBackHome').onclick = () => show('secHome', 1);
-
-// ---------- 解析 ----------
-$('btnAnalyze').onclick = async () => {
-  S.settings.precision = $('optPrecision').value; persist();
-  S.opts.hideSelf = $('optHideSelf').checked;
-  S.opts.hideReflections = $('optHideRefl').checked;
-  show('secAnalyze', 3);
-  $('anaBar').style.width = '0%';
-  $('anaText').textContent = '顔検出モデルを準備中…';
-  S.abort = new AbortController();
-  keepAwake(true);
-  try {
-    const analysis = await analyzeVideo(S.video, {
-      precision: S.settings.precision,
-      tiles: true, // 映り込みは常に探す（隠すかどうかは表示側で切り替え）
-      signal: S.abort.signal,
-      onProgress: (p, eta) => {
-        $('anaBar').style.width = `${(p * 100).toFixed(1)}%`;
-        $('anaText').textContent = `${Math.round(p * 100)}%` + (eta != null ? `　残り約 ${Math.ceil(eta)} 秒` : '');
-      },
-    });
-    S.model = buildTracks(analysis, S.mode, S.video.duration);
-    S.issues = buildIssues(S.model);
-    S.edits = [];
-    S.selected = null;
-    enterEdit();
-  } catch (err) {
-    if (err.name !== 'AbortError') { console.error(err); alert('解析に失敗しました：' + (err.message || err)); }
-    show('secMode', 2);
-  } finally {
-    keepAwake(false);
-    S.abort = null;
-  }
+$('btnToEdit').onclick = () => {
+  enterEdit();
+  startTrimDetection();
+  if (S.mode === 'pov' && S.bg.enabled) startDepth();
 };
-$('btnCancelAnalyze').onclick = () => S.abort && S.abort.abort();
 
-// ---------- 3. 確認・修正 ----------
+// ---------- 3. 編集 ----------
 const stage = $('stage');
 const sctx = stage.getContext('2d');
-let stageCss = { w: 1, h: 1 };
+let dpr = 1;
+const frameRect = () => ({ x: 0, y: 0, w: stage.width, h: stage.height });
 
 function layoutStage() {
   if (!S.video) return;
   const wrapW = stage.parentElement.clientWidth || 360;
-  const maxH = Math.max(240, window.innerHeight * 0.58);
+  const maxH = Math.max(240, window.innerHeight * 0.56);
   const ar = S.video.width / S.video.height;
   let h = maxH, w = h * ar;
   if (w > wrapW) { w = wrapW; h = w / ar; }
   stage.style.width = `${w}px`; stage.style.height = `${h}px`;
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  dpr = Math.min(2, window.devicePixelRatio || 1);
   stage.width = Math.round(w * dpr); stage.height = Math.round(h * dpr);
-  stageCss = { w, h };
   renderStage();
 }
 window.addEventListener('resize', layoutStage);
 
+let comparing = false;
+let lasso = null; // なぞり中の点列（null = なぞりモードでない）
 function renderStage() {
   if (!S.video || $('secEdit').hidden) return;
-  const W = stage.width, H = stage.height;
-  sctx.fillStyle = '#000'; sctx.fillRect(0, 0, W, H);
-  if (videoEl.readyState >= 2) sctx.drawImage(videoEl, 0, 0, W, H);
+  const fr = frameRect();
+  sctx.fillStyle = '#000'; sctx.fillRect(0, 0, fr.w, fr.h);
+  if (videoEl.readyState >= 2) sctx.drawImage(videoEl, 0, 0, fr.w, fr.h);
   const t = videoEl.currentTime;
-  drawOverlay(sctx, { x: 0, y: 0, w: W, h: H }, t, scene(), { selected: S.selected });
-  $('timeText').textContent = `${fmt(t)} / ${fmt(S.video.duration)}`;
-  if (!seeking) $('seek').value = String(Math.round(t / S.video.duration * 1000));
+  const showPoly = S.tab === 'bg' && S.mode === 'fixed';
+  drawOverlay(sctx, fr, t, scene(), {
+    noDark: comparing || lasso != null,
+    selectedId: S.tab === 'stamp' ? S.selectedId : null,
+    dpr,
+    polygon: showPoly && !lasso ? S.bg.polygon : null,
+    polygonDraft: lasso,
+  });
+  $('timeText').textContent = `${fmt(t)} / ${fmt(dur())}`;
+  if (!seeking) $('seek').value = String(Math.round(t / dur() * 10000));
+  updateKeyBar();
 }
 
 let playing = false;
+let playStopAt = null;
 function loop() {
   if (!playing) return;
+  if (playStopAt != null && videoEl.currentTime >= playStopAt) { pause(); return; }
   renderStage();
   if (videoEl.requestVideoFrameCallback) videoEl.requestVideoFrameCallback(loop); else requestAnimationFrame(loop);
 }
@@ -280,44 +295,62 @@ function play() {
   videoEl.play().then(() => { playing = true; $('btnPlay').textContent = '一時停止'; loop(); }).catch((e) => console.warn(e));
 }
 function pause() {
-  videoEl.pause(); playing = false; $('btnPlay').textContent = '再生'; renderStage();
+  videoEl.pause(); playing = false; playStopAt = null; $('btnPlay').textContent = '再生'; renderStage(); renderStampPanel();
 }
 videoEl.addEventListener('ended', () => { playing = false; $('btnPlay').textContent = '再生'; renderStage(); });
-videoEl.addEventListener('seeked', renderStage);
+videoEl.addEventListener('seeked', () => { renderStage(); renderStampPanel(); });
 function seekTo(t) {
-  videoEl.currentTime = Math.max(0, Math.min(S.video.duration - 0.001, t));
+  videoEl.currentTime = Math.max(0, Math.min(dur() - 0.001, t));
 }
 $('btnPlay').onclick = () => (playing ? pause() : play());
-const frameDur = () => 1 / (S.video ? S.video.fps : 30);
-$('btnStepBack').onclick = () => { pause(); seekTo(videoEl.currentTime - frameDur()); };
-$('btnStepFwd').onclick = () => { pause(); seekTo(videoEl.currentTime + frameDur()); };
+$('btnStepBack').onclick = () => { pause(); seekTo(videoEl.currentTime - 1 / fps()); };
+$('btnStepFwd').onclick = () => { pause(); seekTo(videoEl.currentTime + 1 / fps()); };
 $('btnMute').onclick = () => { videoEl.muted = !videoEl.muted; $('btnMute').textContent = videoEl.muted ? '消音' : '音あり'; };
 let seeking = false;
-$('seek').addEventListener('input', (e) => { seeking = true; pause(); seekTo(Number(e.target.value) / 1000 * S.video.duration); });
+$('seek').addEventListener('input', (e) => { seeking = true; if (playing) pause(); seekTo(Number(e.target.value) / 10000 * dur()); });
 $('seek').addEventListener('change', () => { seeking = false; });
 
-$('edHideSelf').onchange = (e) => { S.opts.hideSelf = e.target.checked; renderStage(); };
-$('edHideRefl').onchange = (e) => { S.opts.hideReflections = e.target.checked; renderStage(); };
+// 比較ボタン（押している間だけ加工前）
+const cmp = $('btnCompare');
+const cmpOn = (e) => { e.preventDefault(); comparing = true; cmp.classList.add('on'); renderStage(); };
+const cmpOff = () => { if (!comparing) return; comparing = false; cmp.classList.remove('on'); renderStage(); };
+cmp.addEventListener('pointerdown', cmpOn);
+cmp.addEventListener('pointerup', cmpOff);
+cmp.addEventListener('pointercancel', cmpOff);
+cmp.addEventListener('pointerleave', cmpOff);
+cmp.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// タブ
+for (const b of document.querySelectorAll('.tab')) {
+  b.onclick = () => setTab(b.dataset.tab);
+}
+function setTab(tab) {
+  S.tab = tab;
+  for (const b of document.querySelectorAll('.tab')) b.classList.toggle('on', b.dataset.tab === tab);
+  $('tabStamp').hidden = tab !== 'stamp';
+  $('tabBg').hidden = tab !== 'bg';
+  $('tabTrim').hidden = tab !== 'trim';
+  if (tab !== 'bg') endLasso(false);
+  renderBgPanel(); renderTrimPanel(); renderStampPanel();
+  renderStage();
+}
 
 function enterEdit() {
   show('secEdit', 3);
   videoEl.muted = false;
   $('btnMute').textContent = '音あり';
-  $('edHideSelf').checked = S.opts.hideSelf;
-  $('edHideRefl').checked = S.opts.hideReflections;
-  $('edHideSelf').parentElement.hidden = S.mode === 'pov';
   layoutStage();
-  renderIssues();
+  setTab(S.tab);
+  renderStampList();
   renderTimeline();
-  renderSel();
-  if (videoEl.currentTime !== 0) seekTo(0); else renderStage();
+  if (videoEl.currentTime !== 0 && !S.stamps.length) seekTo(0); else renderStage();
 }
 
 // ----- タイムライン -----
 function renderTimeline() {
   const tl = $('timeline');
   tl.innerHTML = '';
-  const D = S.video.duration || 1;
+  const D = dur() || 1;
   const add = (cls, a, b) => {
     const s = document.createElement('span');
     s.className = cls;
@@ -325,276 +358,425 @@ function renderTimeline() {
     s.style.width = `${Math.max(0.3, ((b - a) / D) * 100)}%`;
     tl.append(s);
   };
-  if (S.model) for (const tr of S.model.tracks) if (tr.enabled) add(tr.kind, tr.tStart, tr.tEnd);
-  for (const e of S.edits) if (e.type !== 'adjust') add('fixed', e.start, e.end);
-  for (const it of S.issues) if (!it.checked) add('issue', it.start, it.end);
+  for (const st of S.stamps) add('stamp', st.start, st.end);
+  const ts = trimStart();
+  if (ts > 0) add('trimcut', 0, ts);
+  const sel = selected();
+  if (sel) for (const k of sel.keys) {
+    const s = document.createElement('span');
+    s.className = 'tkey'; s.style.left = `${(k.t / D) * 100}%`;
+    tl.append(s);
+  }
 }
 
-// ----- 確認リスト -----
-function renderIssues() {
-  const ul = $('issueList');
-  ul.innerHTML = '';
-  const left = S.issues.filter((x) => !x.checked).length;
-  $('issueCount').textContent = left ? `未確認 ${left}` : '確認済み';
-  $('issueCount').className = 'badge' + (left ? '' : ' zero');
-  if (!S.issues.length) {
-    const li = document.createElement('li'); li.className = 'empty';
-    li.textContent = S.model && S.model.tracks.length ? '怪しい区間はありませんでした' : '顔は見つかりませんでした（必要なら固定キャラや四角を追加）';
-    ul.append(li);
-    return;
+// ----- スタンプ -----
+function selected() { return S.stamps.find((s) => s.id === S.selectedId) || null; }
+
+function buildAddStrip() {
+  const strip = $('addStrip');
+  if (!strip) return;
+  strip.innerHTML = '';
+  const today = S.daily ? S.daily.char : null;
+  const order = today && today !== 'all' ? [today, ...CHAR_ORDER.filter((c) => c !== today)] : CHAR_ORDER;
+  for (const id of [...order, 'rect']) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    const c = document.createElement('canvas');
+    c.width = c.height = 112;
+    drawCard(c, id, S.daily && S.daily.rare && id === today);
+    const lb = document.createElement('div');
+    lb.textContent = id === 'rect' ? '四角' : CHARACTERS[id].name;
+    b.append(c, lb);
+    if (id === today) { const m = document.createElement('span'); m.className = 'today-mark'; m.textContent = '今日'; b.append(m); }
+    b.onclick = () => addStamp(id);
+    strip.append(b);
   }
-  for (const it of S.issues) {
-    const tr = S.model.tracks[it.trackId];
-    const li = document.createElement('li');
-    li.className = it.checked ? 'checked' : '';
-    const disabled = tr && !tr.enabled ? '（隠さない設定）' : '';
-    li.innerHTML = `<span class="t">${fmt(it.start)}〜${fmt(it.end)}</span><span class="lb ${it.type === 'reflection' ? 'refl' : ''}">${it.label}${disabled}</span>`;
-    const cb = document.createElement('input');
-    cb.type = 'checkbox'; cb.checked = it.checked; cb.setAttribute('aria-label', '確認済み');
-    cb.onclick = (e) => { e.stopPropagation(); it.checked = cb.checked; renderIssues(); renderTimeline(); };
-    li.append(cb);
-    li.onclick = () => {
-      pause();
-      seekTo(it.start + 0.001);
-      S.selected = { kind: 'track', id: it.trackId };
-      renderSel();
-      stage.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function addStamp(id) {
+  if (!S.video) return;
+  pause();
+  const t = videoEl.currentTime;
+  const ar = S.video.width / S.video.height;
+  // 選んでいるスタンプがあれば、その近くに置く
+  const prev = selected();
+  const pv = prev && visibleAt(prev, t) ? valueAt(prev, t) : null;
+  const opts = pv ? { x: Math.min(0.85, pv.x + 0.08), y: Math.min(0.9, pv.y + 0.08 * ar), s: pv.s } : {};
+  const st = id === 'rect'
+    ? createStamp('rect', null, t, dur(), { ...opts, s: opts.s || 0.25 })
+    : createStamp('char', id, t, dur(), opts);
+  if (id === 'rect') st.aspect = 1.0;
+  S.stamps.push(st);
+  S.selectedId = st.id;
+  afterStampChange();
+}
+
+function renderStampList() {
+  const list = $('stampList');
+  list.innerHTML = '';
+  S.stamps.forEach((st, i) => {
+    const b = document.createElement('button');
+    b.className = 'chip' + (st.id === S.selectedId ? ' on' : '');
+    b.textContent = `${i + 1}. ${st.kind === 'rect' ? '四角' : CHARACTERS[st.char].name}　${fmt(st.start)}〜${fmt(st.end)}`;
+    b.onclick = () => {
+      S.selectedId = st.id;
+      if (!visibleAt(st, videoEl.currentTime)) { pause(); seekTo(st.start); }
+      afterStampChange();
     };
-    ul.append(li);
-  }
+    list.append(b);
+  });
 }
 
-// ----- 選択と手動修正 -----
-function findEdit(id) { return S.edits.find((e) => e.id === id); }
-function adjustAt(trackId, t) {
-  return S.edits.find((e) => e.type === 'adjust' && e.trackId === trackId && t >= e.start && t <= e.end);
-}
-function ensureAdjust(trackId, t) {
-  let e = adjustAt(trackId, t);
-  if (e) return e;
-  const tr = S.model.tracks[trackId];
-  const it = S.issues.find((x) => x.trackId === trackId && t >= x.start - 0.05 && t <= x.end + 0.05);
-  e = {
-    id: S.nextEditId++, type: 'adjust', trackId,
-    start: it ? it.start : Math.max(tr.tStart, t - 1),
-    end: it ? it.end : Math.min(tr.tEnd, t + 1),
-    dx: 0, dy: 0, ds: 1,
-  };
-  S.edits.push(e);
-  return e;
-}
-
-function renderSel() {
-  const p = $('selPanel');
-  const sel = S.selected;
-  if (!sel) { p.hidden = true; renderStage(); return; }
+function renderStampPanel() {
+  const st = selected();
+  const p = $('stampPanel');
+  if (!st) { p.hidden = true; return; }
   p.hidden = false;
+  const idx = S.stamps.indexOf(st) + 1;
+  $('stTitle').textContent = `スタンプ ${idx}（${st.kind === 'rect' ? '四角' : CHARACTERS[st.char].name}）`;
+  $('stCharRow').hidden = st.kind !== 'char';
+  $('stRectRow').hidden = st.kind !== 'rect';
+  if (st.kind === 'char') $('stChar').value = st.char;
+  else { $('stColor').value = st.color; $('stAspect').value = String(st.aspect); }
+  $('stRange').textContent = `${fmt(st.start)}〜${fmt(st.end)}　◆${st.keys.length}個`;
   const t = videoEl.currentTime;
-  const isTrack = sel.kind === 'track';
-  let e = null;
-  if (isTrack) {
-    const tr = S.model.tracks[sel.id];
-    e = adjustAt(sel.id, t);
-    $('selTitle').textContent = `${tr.kind === 'self' ? '本人の顔' : '映り込み'}（${fmt(tr.tStart)}〜${fmt(tr.tEnd)}）`;
-    $('selRange').textContent = e ? `位置・大きさの修正：${fmt(e.start)}〜${fmt(e.end)}` : 'キャラをドラッグで移動、右下の青い四角で大きさを変更';
-    $('selDisable').hidden = false;
-    $('selDisable').textContent = tr.enabled ? 'この顔を隠さない' : 'この顔を隠す';
-    $('selFix').hidden = false;
-    $('selHelp').textContent = '「この範囲で固定」は今の位置・大きさのままキャラを2秒置きます（開始・終了は後で変更）。';
-  } else {
-    e = findEdit(sel.id);
-    if (!e) { S.selected = null; p.hidden = true; return; }
-    $('selTitle').textContent = e.type === 'fixchar' ? '固定キャラ' : '塗りつぶし四角';
-    $('selRange').textContent = `表示：${fmt(e.start)}〜${fmt(e.end)}`;
-    $('selDisable').hidden = true;
-    $('selFix').hidden = true;
-    $('selHelp').textContent = 'ドラッグで移動、右下の青い四角で大きさを変更。';
+  $('kDel').disabled = !keyAt(st, t, fps()) || st.keys.length <= 1;
+  $('kPrev').disabled = !st.keys.some((k) => k.t < t - 1e-3);
+  $('kNext').disabled = !st.keys.some((k) => k.t > t + 1e-3);
+  updateKeyBar();
+}
+function updateKeyBar() {
+  const st = selected();
+  const bar = $('keyBar');
+  if (!st || $('stampPanel').hidden) return;
+  const D = dur() || 1;
+  const t = videoEl.currentTime;
+  const sig = `${st.id}|${st.start}|${st.end}|${st.keys.map((k) => k.t.toFixed(3)).join(',')}`;
+  if (bar.dataset.sig !== sig) {
+    bar.dataset.sig = sig;
+    bar.innerHTML = '';
+    const r = document.createElement('div');
+    r.className = 'range';
+    r.style.left = `${(st.start / D) * 100}%`;
+    r.style.width = `${((st.end - st.start) / D) * 100}%`;
+    bar.append(r);
+    for (const k of st.keys) {
+      const d = document.createElement('div');
+      d.className = 'key';
+      d.style.left = `${(k.t / D) * 100}%`;
+      d.dataset.t = String(k.t);
+      d.onclick = (e) => { e.stopPropagation(); pause(); seekTo(k.t); };
+      bar.append(d);
+    }
+    const now = document.createElement('div');
+    now.className = 'now';
+    bar.append(now);
   }
-  const hasEdit = !!e;
-  $('selStart').disabled = $('selEnd').disabled = $('selToEnd').disabled = !hasEdit;
-  $('selDelete').hidden = !hasEdit;
-  $('selDelete').textContent = isTrack ? '修正を取り消す' : '削除';
-  renderStage();
+  bar.querySelector('.now').style.left = `${(t / D) * 100}%`;
+  const eps = STAMP.KEY_EPS_FRAMES / fps();
+  for (const d of bar.querySelectorAll('.key')) d.classList.toggle('cur', Math.abs(Number(d.dataset.t) - t) <= eps);
 }
-function selEdit() {
-  const sel = S.selected;
-  if (!sel) return null;
-  return sel.kind === 'track' ? adjustAt(sel.id, videoEl.currentTime) || lastAdjust(sel.id) : findEdit(sel.id);
+$('keyBar').addEventListener('click', (e) => {
+  const r = e.currentTarget.getBoundingClientRect();
+  pause(); seekTo((e.clientX - r.left) / r.width * dur());
+});
+function afterStampChange() {
+  renderStampList(); renderStampPanel(); renderTimeline(); renderStage();
 }
-function lastAdjust(trackId) {
-  const list = S.edits.filter((e) => e.type === 'adjust' && e.trackId === trackId);
-  return list[list.length - 1] || null;
-}
-$('selClose').onclick = () => { S.selected = null; renderSel(); };
-$('selStart').onclick = () => { const e = selEdit(); if (!e) return; const t = videoEl.currentTime; if (t < e.end) e.start = t; else { e.start = t; e.end = Math.min(S.video.duration, t + 1); } afterEdit(); };
-$('selEnd').onclick = () => { const e = selEdit(); if (!e) return; const t = videoEl.currentTime; if (t > e.start) e.end = t; else { e.end = t; e.start = Math.max(0, t - 1); } afterEdit(); };
-$('selToEnd').onclick = () => { const e = selEdit(); if (!e) return; e.end = S.video.duration; afterEdit(); };
-$('selDelete').onclick = () => {
-  const e = selEdit(); if (!e) return;
-  S.edits = S.edits.filter((x) => x !== e);
-  if (S.selected.kind === 'edit') S.selected = null;
-  afterEdit();
-};
-$('selDisable').onclick = () => {
-  const tr = S.model.tracks[S.selected.id];
-  if (tr.enabled && !confirm('この顔を隠さないようにします。誤検出（顔ではないもの）のときだけ使ってください。')) return;
-  tr.enabled = !tr.enabled;
-  renderIssues();
-  afterEdit();
-};
-$('selFix').onclick = () => {
+$('stClose').onclick = () => { S.selectedId = null; afterStampChange(); };
+$('stChar').onchange = (e) => { const st = selected(); if (st) { st.char = e.target.value; afterStampChange(); } };
+$('stColor').onchange = (e) => { const st = selected(); if (st) { st.color = e.target.value; renderStage(); } };
+$('stAspect').oninput = (e) => { const st = selected(); if (st) { st.aspect = Number(e.target.value); renderStage(); } };
+$('kPrev').onclick = () => {
+  const st = selected(); if (!st) return;
   const t = videoEl.currentTime;
-  const { covers } = coversAt(S.model, t, S.edits, { hideSelf: true, hideReflections: true });
-  const c = covers.find((x) => x.trackId === S.selected.id);
-  if (!c) { alert('この時刻にはこの顔の隠し範囲がありません。キャラが表示されている時刻で押してください。'); return; }
-  const e = { id: S.nextEditId++, type: 'fixchar', start: t, end: Math.min(S.video.duration, t + 2), cx: c.cx, cy: c.cy, hw: c.hw * 1.1, hh: c.hh * 1.1 };
-  S.edits.push(e);
-  S.selected = { kind: 'edit', id: e.id };
-  afterEdit();
+  const k = [...st.keys].reverse().find((x) => x.t < t - 1e-3);
+  if (k) { pause(); seekTo(k.t); }
 };
-function afterEdit() { renderSel(); renderTimeline(); renderStage(); }
-
-$('btnAddFix').onclick = () => {
-  pause();
+$('kNext').onclick = () => {
+  const st = selected(); if (!st) return;
   const t = videoEl.currentTime;
-  const ar = S.video.width / S.video.height;
-  const hw = 0.16;
-  const e = { id: S.nextEditId++, type: 'fixchar', start: t, end: Math.min(S.video.duration, t + 2), cx: 0.5, cy: 0.3, hw, hh: hw * ar * 1.15 };
-  S.edits.push(e);
-  S.selected = { kind: 'edit', id: e.id };
-  afterEdit();
+  const k = st.keys.find((x) => x.t > t + 1e-3);
+  if (k) { pause(); seekTo(k.t); }
 };
-$('btnAddRect').onclick = () => {
-  pause();
+$('kDel').onclick = () => {
+  const st = selected(); if (!st) return;
+  const k = keyAt(st, videoEl.currentTime, fps());
+  if (k && deleteKey(st, k)) afterStampChange();
+};
+$('stStart').onclick = () => {
+  const st = selected(); if (!st) return;
   const t = videoEl.currentTime;
-  const ar = S.video.width / S.video.height;
-  const e = { id: S.nextEditId++, type: 'rect', start: t, end: Math.min(S.video.duration, t + 2), x: 0.35, y: 0.4, w: 0.3, h: 0.3 * ar, color: '#151515' };
-  S.edits.push(e);
-  S.selected = { kind: 'edit', id: e.id };
-  afterEdit();
+  st.start = t; if (st.end <= t) st.end = Math.min(dur(), t + 1);
+  afterStampChange();
+};
+$('stEnd').onclick = () => {
+  const st = selected(); if (!st) return;
+  const t = videoEl.currentTime;
+  st.end = t; if (st.start >= t) st.start = Math.max(0, t - 1);
+  afterStampChange();
+};
+$('stToEnd').onclick = () => { const st = selected(); if (st) { st.end = dur(); afterStampChange(); } };
+$('stDup').onclick = () => {
+  const st = selected(); if (!st) return;
+  const c = cloneStamp(st);
+  for (const k of c.keys) k.x = Math.min(0.95, k.x + 0.05);
+  S.stamps.push(c); S.selectedId = c.id; afterStampChange();
+};
+$('stDelete').onclick = () => {
+  const st = selected(); if (!st) return;
+  if (!confirm('このスタンプを削除しますか？')) return;
+  S.stamps = S.stamps.filter((x) => x !== st); S.selectedId = null; afterStampChange();
 };
 
-// ----- ステージ上の指操作 -----
-let drag = null;
-function toNorm(ev) {
+// ----- 映像上の指操作 -----
+const pointers = new Map();
+let gesture = null;
+function stagePoint(ev) {
   const r = stage.getBoundingClientRect();
-  return { x: (ev.clientX - r.left) / r.width, y: (ev.clientY - r.top) / r.height };
-}
-function boxOfSelection(t) {
-  const sel = S.selected;
-  if (!sel) return null;
-  const { covers, rects } = coversAt(S.model, t, S.edits, { hideSelf: true, hideReflections: true });
-  if (sel.kind === 'track') {
-    const c = covers.find((x) => x.trackId === sel.id);
-    return c ? { x: c.cx - c.hw, y: c.cy - c.hh, w: c.hw * 2, h: c.hh * 2, cx: c.cx, cy: c.cy } : null;
-  }
-  const c = covers.find((x) => x.editId === sel.id);
-  if (c) return { x: c.cx - c.hw, y: c.cy - c.hh, w: c.hw * 2, h: c.hh * 2, cx: c.cx, cy: c.cy };
-  const r = rects.find((x) => x.id === sel.id);
-  if (r) return { x: r.x, y: r.y, w: r.w, h: r.h, cx: r.x + r.w / 2, cy: r.y + r.h / 2 };
-  return null;
-}
-function hitTest(p, t) {
-  const { covers, rects } = coversAt(S.model, t, S.edits, S.opts);
-  for (let i = rects.length - 1; i >= 0; i--) {
-    const r = rects[i];
-    if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) return { kind: 'edit', id: r.id };
-  }
-  for (let i = covers.length - 1; i >= 0; i--) {
-    const c = covers[i];
-    const dx = (p.x - c.cx) / (c.hw * 1.3), dy = (p.y - c.cy) / (c.hh * 1.3);
-    if (dx * dx + dy * dy <= 1) return c.editId != null ? { kind: 'edit', id: c.editId } : { kind: 'track', id: c.trackId };
-  }
-  return null;
+  return { x: (ev.clientX - r.left) * stage.width / r.width, y: (ev.clientY - r.top) * stage.height / r.height };
 }
 stage.addEventListener('pointerdown', (ev) => {
   if (!S.video) return;
+  ev.preventDefault();
+  stage.setPointerCapture(ev.pointerId);
+  pointers.set(ev.pointerId, stagePoint(ev));
   if (playing) pause();
+  if (lasso) { lasso.push(normPoint(stagePoint(ev))); renderStage(); return; }
+  if (S.tab !== 'stamp') return;
   const t = videoEl.currentTime;
-  const p = toNorm(ev);
-  const ar = stageCss.w / stageCss.h;
-  // 選択中の右下ハンドル
-  const box = boxOfSelection(t);
-  if (box) {
-    const hx = box.x + box.w, hy = box.y + box.h;
-    if (Math.abs(p.x - hx) < 0.05 && Math.abs(p.y - hy) < 0.05 * ar) {
-      drag = startDrag('resize', p, t, box);
-      stage.setPointerCapture(ev.pointerId);
+  const fr = frameRect();
+  if (pointers.size === 2) {
+    const st = selected();
+    if (!st || !visibleAt(st, t)) return;
+    const [a, b] = [...pointers.values()];
+    gesture = { type: 'pinch', st, t, d0: Math.hypot(b.x - a.x, b.y - a.y), a0: Math.atan2(b.y - a.y, b.x - a.x), m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, base: null };
+    return;
+  }
+  const p = stagePoint(ev);
+  const sel = selected();
+  if (sel && visibleAt(sel, t)) {
+    const h = handlePos(sel, t, fr);
+    if (Math.hypot(p.x - h.x, p.y - h.y) <= STAMP.HANDLE_R * dpr) {
+      gesture = { type: 'handle', st: sel, t, p0: p, c: { x: h.g.cx, y: h.g.cy }, base: null };
       return;
     }
   }
-  const hit = hitTest(p, t);
+  // 上に描かれているものから順に
+  const hit = [...S.stamps].reverse().find((st) => visibleAt(st, t) && hitStamp(st, t, fr, p.x, p.y));
   if (hit) {
-    S.selected = hit;
-    drag = startDrag('move', p, t, boxOfSelection(t));
-    stage.setPointerCapture(ev.pointerId);
-  } else {
-    S.selected = null;
+    S.selectedId = hit.id;
+    gesture = { type: 'move', st: hit, t, p0: p, base: null };
+    afterStampChange();
+  } else if (S.selectedId != null) {
+    S.selectedId = null;
+    afterStampChange();
   }
-  renderSel();
 });
-function startDrag(type, p, t, box) {
-  const sel = S.selected;
-  const d = { type, p0: p, t, box, moved: false };
-  if (sel.kind === 'edit') {
-    const e = findEdit(sel.id);
-    d.base = { ...e };
-  } else {
-    const e = adjustAt(sel.id, t);
-    d.base = e ? { dx: e.dx, dy: e.dy, ds: e.ds } : { dx: 0, dy: 0, ds: 1 };
-  }
-  return d;
-}
 stage.addEventListener('pointermove', (ev) => {
-  if (!drag) return;
-  const p = toNorm(ev);
-  const ddx = p.x - drag.p0.x, ddy = p.y - drag.p0.y;
-  if (!drag.moved && Math.hypot(ddx, ddy) < 0.01) return;
-  drag.moved = true;
-  const sel = S.selected;
-  if (sel.kind === 'track') {
-    const e = ensureAdjust(sel.id, drag.t);
-    if (drag.type === 'move') { e.dx = drag.base.dx + ddx; e.dy = drag.base.dy + ddy; }
-    else if (drag.box) {
-      const d0 = Math.hypot(drag.p0.x - drag.box.cx, drag.p0.y - drag.box.cy);
-      const d1 = Math.hypot(p.x - drag.box.cx, p.y - drag.box.cy);
-      e.ds = Math.max(0.7, Math.min(4, drag.base.ds * d1 / Math.max(1e-3, d0)));
-    }
-  } else {
-    const e = findEdit(sel.id);
-    if (!e) return;
-    if (e.type === 'fixchar') {
-      if (drag.type === 'move') { e.cx = drag.base.cx + ddx; e.cy = drag.base.cy + ddy; }
-      else { e.hw = Math.max(0.03, drag.base.hw + ddx); e.hh = Math.max(0.02, drag.base.hh + ddy); }
-    } else {
-      if (drag.type === 'move') { e.x = drag.base.x + ddx; e.y = drag.base.y + ddy; }
-      else { e.w = Math.max(0.02, drag.base.w + ddx); e.h = Math.max(0.02, drag.base.h + ddy); }
-    }
+  if (!pointers.has(ev.pointerId)) return;
+  const p = stagePoint(ev);
+  pointers.set(ev.pointerId, p);
+  if (lasso) {
+    const q = normPoint(p), last = lasso[lasso.length - 1];
+    if (!last || Math.hypot(q.x - last.x, q.y - last.y) > 0.008) { lasso.push(q); renderStage(); }
+    return;
+  }
+  if (!gesture) return;
+  const fr = frameRect();
+  const g = gesture;
+  if (!g.base) {
+    if (g.type !== 'pinch' && Math.hypot(p.x - g.p0.x, p.y - g.p0.y) < 4 * dpr) return;
+    // 動かし始めたら、その時刻にキーフレームを自動で付ける
+    g.key = ensureKey(g.st, g.t, fps());
+    g.base = { ...g.key };
+  }
+  const k = g.key, b = g.base;
+  if (g.type === 'move') {
+    k.x = b.x + (p.x - g.p0.x) / fr.w;
+    k.y = b.y + (p.y - g.p0.y) / fr.h;
+  } else if (g.type === 'handle') {
+    const d0 = Math.hypot(g.p0.x - g.c.x, g.p0.y - g.c.y), d1 = Math.hypot(p.x - g.c.x, p.y - g.c.y);
+    k.s = clampSize(b.s * d1 / Math.max(1, d0));
+    k.r = b.r + Math.atan2(p.y - g.c.y, p.x - g.c.x) - Math.atan2(g.p0.y - g.c.y, g.p0.x - g.c.x);
+  } else if (g.type === 'pinch' && pointers.size >= 2) {
+    const [a, c] = [...pointers.values()];
+    const d = Math.hypot(c.x - a.x, c.y - a.y), ang = Math.atan2(c.y - a.y, c.x - a.x);
+    const m = { x: (a.x + c.x) / 2, y: (a.y + c.y) / 2 };
+    k.s = clampSize(b.s * d / Math.max(1, g.d0));
+    k.r = b.r + ang - g.a0;
+    k.x = b.x + (m.x - g.m0.x) / fr.w;
+    k.y = b.y + (m.y - g.m0.y) / fr.h;
   }
   renderStage();
 });
-const endDrag = () => { if (drag) { drag = null; afterEdit(); } };
-stage.addEventListener('pointerup', endDrag);
-stage.addEventListener('pointercancel', endDrag);
+function pointerEnd(ev) {
+  pointers.delete(ev.pointerId);
+  if (lasso && pointers.size === 0) { endLasso(true); return; }
+  if (gesture && (pointers.size === 0 || gesture.type === 'pinch')) {
+    const changed = !!gesture.base;
+    gesture = null;
+    if (changed) afterStampChange();
+  }
+}
+stage.addEventListener('pointerup', pointerEnd);
+stage.addEventListener('pointercancel', pointerEnd);
+const normPoint = (p) => ({ x: Math.max(0, Math.min(1, p.x / stage.width)), y: Math.max(0, Math.min(1, p.y / stage.height)) });
+
+// ---------- 背景 ----------
+function renderBgPanel() {
+  $('bgOn').checked = S.bg.enabled;
+  for (const b of document.querySelectorAll('.segbtn')) b.classList.toggle('on', b.dataset.mode === S.mode);
+  $('bgFixed').hidden = S.mode !== 'fixed';
+  $('bgPov').hidden = S.mode !== 'pov';
+  $('bgStrength').value = String(S.bg.strength);
+  $('bgStrengthVal').textContent = String(S.bg.strength);
+  $('lassoInfo').textContent = lasso ? '映像の上で、指を離さずにぐるっと囲んでください。'
+    : S.bg.polygon ? '範囲を設定済み（黄色の点線）。この外側が暗くなります。腕やスティックがはみ出しても自動で守ります。'
+      : 'まだ範囲がありません。「範囲をなぞる」を押して、ドラムセットと自分がいる範囲をざっくり囲んでください。';
+  $('btnLasso').textContent = lasso ? 'なぞるのをやめる' : (S.bg.polygon ? 'なぞり直す' : '範囲をなぞる');
+  $('btnLassoClear').hidden = !S.bg.polygon || !!lasso;
+  const d = S.bg.depth;
+  $('depthStatus').textContent = S.bg.depthRunning ? `奥行きを解析中… ${S.bg.depthProgress || 0}%`
+    : d && d.unavailable ? `奥行き推定は使えません（${d.reason}）。周辺減光だけで暗くします。`
+      : d ? '奥行き解析済み：手前のドラムは明るいまま、奥の壁や床を暗くします。'
+        : '奥行きはまだ解析していません（いまは周辺減光だけ）。';
+  $('btnDepth').hidden = !!S.bg.depthRunning || !!d;
+  const auto = Darkener.autoFactor(S.luma);
+  $('bgAuto').textContent = S.luma == null ? '' : `元の明るさ ${Math.round(S.luma * 100)}% → 自動の強さ ${Math.round(auto * 100)}%` + (auto < 0.2 ? '（もともと暗めの動画なので、ほとんど暗くしません）' : '');
+}
+$('bgOn').onchange = (e) => {
+  S.bg.enabled = e.target.checked;
+  if (S.bg.enabled && S.mode === 'pov' && !S.bg.depth) startDepth();
+  renderBgPanel(); renderStage();
+};
+for (const b of document.querySelectorAll('.segbtn')) {
+  b.onclick = () => {
+    setMode(b.dataset.mode);
+    endLasso(false);
+    if (S.mode === 'pov' && S.bg.enabled && !S.bg.depth) startDepth();
+    renderBgPanel(); renderStage();
+  };
+}
+$('bgStrength').oninput = (e) => { S.bg.strength = Number(e.target.value); $('bgStrengthVal').textContent = e.target.value; renderStage(); };
+$('btnLasso').onclick = () => {
+  if (lasso) { endLasso(false); return; }
+  pause();
+  lasso = [];
+  $('lassoBanner').hidden = false;
+  renderBgPanel(); renderStage();
+};
+$('btnLassoClear').onclick = () => { S.bg.polygon = null; S.darkener.setPolygon(null); renderBgPanel(); renderStage(); };
+function endLasso(commit) {
+  if (!lasso) return;
+  if (commit && lasso.length >= 8) {
+    S.bg.polygon = lasso;
+    S.darkener.setPolygon(lasso);
+  } else if (commit) {
+    alert('範囲が小さすぎます。指を離さずに、ぐるっと大きく囲んでください。');
+  }
+  lasso = null;
+  $('lassoBanner').hidden = true;
+  renderBgPanel(); renderStage();
+}
+
+async function startDepth() {
+  if (S.bg.depthRunning || S.bg.depth || !S.video) return;
+  const v = S.video;
+  const ctl = new AbortController();
+  S.bg.depthProgress = 0;
+  S.bg.depthRunning = (async () => {
+    try {
+      const d = await analyzeDepth(v, S.darkener.mw, S.darkener.mh, {
+        signal: ctl.signal,
+        onProgress: (p) => { S.bg.depthProgress = Math.round(p * 100); if (S.tab === 'bg') renderBgPanel(); },
+      });
+      if (S.video === v) S.bg.depth = d;
+    } catch (e) {
+      if (e.name !== 'AbortError') { console.warn(e); if (S.video === v) S.bg.depth = { unavailable: true, reason: e.message || 'エラー' }; }
+    } finally {
+      if (S.video === v) { S.bg.depthRunning = null; renderBgPanel(); renderStage(); }
+    }
+  })();
+  S.bg.depthAbort = ctl;
+  renderBgPanel();
+}
+$('btnDepth').onclick = startDepth;
+
+// ---------- 頭出し ----------
+async function startTrimDetection() {
+  if (S.trim.status !== 'idle' || !S.video) return;
+  const v = S.video;
+  S.trim.status = 'running';
+  renderTrimPanel();
+  try {
+    const r = await findFirstHit(v);
+    if (S.video !== v) return;
+    S.trim.hit = r.time;
+    S.trim.status = 'done';
+  } catch (e) {
+    console.warn(e);
+    if (S.video === v) { S.trim.status = 'error'; S.trim.error = e.message || String(e); }
+  }
+  renderTrimPanel(); renderTimeline();
+}
+function renderTrimPanel() {
+  const tr = S.trim;
+  $('trimOn').checked = tr.enabled;
+  $('trimLead').value = String(tr.lead);
+  $('trimLeadVal').textContent = `${tr.lead.toFixed(2)}秒`;
+  let info;
+  if (tr.status === 'running' || tr.status === 'idle') info = '音声から最初の一発を探しています…';
+  else if (tr.status === 'error') info = `音声を解析できませんでした（${tr.error}）。「今の位置から開始」で手動で決められます。`;
+  else if (tr.hit == null) info = '最初の一発が見つかりませんでした。「今の位置から開始」で手動で決められます。';
+  else info = `最初の一発：${fmt(tr.hit)}`;
+  if (tr.manual != null) info += `　／　手動で ${fmt(tr.manual)} から開始`;
+  info += tr.enabled ? `　→ 書き出しは ${fmt(trimStart())} から` : '　→ 頭は切りません';
+  $('trimInfo').textContent = info;
+  $('trimLead').disabled = tr.manual != null;
+}
+$('trimOn').onchange = (e) => { S.trim.enabled = e.target.checked; renderTrimPanel(); renderTimeline(); };
+$('trimLead').oninput = (e) => { S.trim.lead = Number(e.target.value); renderTrimPanel(); renderTimeline(); };
+function nudgeTrim(delta) {
+  const tr = S.trim;
+  tr.enabled = true;
+  if (tr.manual != null) tr.manual = Math.max(0, Math.min(dur() - 0.1, tr.manual + delta));
+  else tr.lead = Math.max(0, Math.min(2, tr.lead - delta));
+  renderTrimPanel(); renderTimeline();
+}
+$('trimEarlier').onclick = () => nudgeTrim(-0.05);
+$('trimLater').onclick = () => nudgeTrim(0.05);
+$('trimHere').onclick = () => { S.trim.manual = videoEl.currentTime; S.trim.enabled = true; renderTrimPanel(); renderTimeline(); };
+$('trimAuto').onclick = () => { S.trim.manual = null; S.trim.lead = HIT.DEFAULT_LEAD; renderTrimPanel(); renderTimeline(); };
+$('trimPlay').onclick = () => {
+  pause();
+  seekTo(trimStart());
+  videoEl.addEventListener('seeked', () => { playStopAt = trimStart() + 4; play(); }, { once: true });
+};
 
 // ---------- 4. 書き出し ----------
 $('btnToExport').onclick = async () => {
   pause();
-  const left = S.issues.filter((x) => !x.checked).length;
-  if (left && !confirm(`未確認の区間が ${left} 件あります。このまま書き出しに進みますか？`)) return;
+  endLasso(false);
+  if (!S.stamps.length && !confirm('スタンプがありません。このまま書き出しに進みますか？')) return;
   show('secExport', 4);
   $('expResult').hidden = true;
   $('expProgressWrap').hidden = true;
   $('btnExport').hidden = false;
   const wc = S.video.canDecode && await webCodecsAvailable();
-  $('exportNote').textContent = wc
+  const notes = [];
+  notes.push(wc
     ? (S.video.audioCodec === 'aac' ? '高速モード（WebCodecs）。音声は元のままコピーします。' : '高速モード（WebCodecs）。音声は高音質で再エンコードします。')
-    : '互換モード（実時間で再生しながら録画）。動画の長さと同じだけ時間がかかります。画面を閉じないでください。';
+    : '互換モード（実時間で再生しながら録画）。動画の長さと同じだけ時間がかかります。画面を閉じないでください。');
+  const ts = trimStart();
+  if (ts > 0) notes.push(`頭出し：${fmt(ts)} から書き出します。`);
+  if (S.bg.enabled && S.mode === 'fixed' && !S.bg.polygon) notes.push('背景：範囲をなぞっていないので暗くしません。');
+  $('exportNote').textContent = notes.join(' ');
 };
 $('btnBackEdit').onclick = () => { enterEdit(); };
 $('btnRestart').onclick = () => {
   if (!confirm('今の編集を破棄して最初に戻りますか？')) return;
-  closeVideo(S.video); S.video = null; S.model = null; S.edits = []; S.issues = [];
+  if (S.bg.depthAbort) S.bg.depthAbort.abort();
+  closeVideo(S.video); S.video = null; S.stamps = []; S.selectedId = null;
   show('secHome', 1);
 };
 $('btnExport').onclick = async () => {
@@ -604,10 +786,15 @@ $('btnExport').onclick = async () => {
   $('expText').textContent = '準備中…';
   S.abort = new AbortController();
   keepAwake(true);
-  const t0 = performance.now();
   try {
+    if (S.bg.enabled && S.mode === 'pov' && S.bg.depthRunning) {
+      $('expText').textContent = '奥行きの解析が終わるのを待っています…';
+      await S.bg.depthRunning;
+    }
+    if (S.darkener) await S.darkener.init();
+    const t0 = performance.now();
     const r = await exportVideo(S.video, scene(), {
-      start: 0,
+      start: trimStart(),
       signal: S.abort.signal,
       onProgress: (p) => {
         $('expBar').style.width = `${(p * 100).toFixed(1)}%`;
@@ -616,8 +803,7 @@ $('btnExport').onclick = async () => {
       },
     });
     S.result = r;
-    const url = URL.createObjectURL(r.blob);
-    $('resultVideo').src = url;
+    $('resultVideo').src = URL.createObjectURL(r.blob);
     const audio = { copy: '音声：元のまま', transcode: '音声：再エンコード', none: '音声なし' }[r.audio] || '';
     $('resultInfo').textContent = `${(r.blob.size / 1e6).toFixed(1)} MB　${r.method === 'webcodecs' ? 'WebCodecs' : 'MediaRecorder'}　${audio}`;
     $('expProgressWrap').hidden = true;
@@ -635,7 +821,7 @@ $('btnCancelExport').onclick = () => S.abort && S.abort.abort();
 function outName() {
   const d = tokyoDateString().replaceAll('-', '');
   const base = (S.video && S.video.file.name.replace(/\.[^.]+$/, '')) || 'video';
-  return `${base}_${d}_hidden`;
+  return `${base}_${d}_drumovie`;
 }
 $('btnShare').onclick = async () => {
   if (!S.result) return;
@@ -649,10 +835,10 @@ $('btnSave').onclick = () => {
 };
 
 // ---------- 起動 ----------
+fillCharSelect($('stChar'), false);
 refreshToday();
 show('secHome', 1);
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW 登録失敗', e));
 }
-// 日付が変わったら今日のキャラを更新
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshToday(); });

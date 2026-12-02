@@ -23,7 +23,7 @@
 <main>
   <!-- ステップ表示 -->
   <ol class="steps" id="steps">
-    <li data-step="1">動画</li><li data-step="2">撮り方</li><li data-step="3">確認</li><li data-step="4">書き出し</li>
+    <li data-step="1">動画</li><li data-step="2">撮り方</li><li data-step="3">編集</li><li data-step="4">書き出し</li>
   </ol>
 
   <!-- 1. 動画を選ぶ -->
@@ -49,31 +49,21 @@
     <p id="modeGuess" class="guess">揺れ具合を調べています…</p>
     <div class="mode-cards">
       <label class="mode-card"><input type="radio" name="mode" value="fixed">
-        <b>固定</b><span>譜面台に置いて撮影。顔が画面に入ったときだけキャラを出す</span></label>
+        <b>固定</b><span>譜面台に置いて撮影。背景は「ドラムと自分の範囲を指でなぞる」方式で暗くする</span></label>
       <label class="mode-card"><input type="radio" name="mode" value="pov">
-        <b>POV</b><span>首にかけて一人称で撮影。鏡やシンバルへの映り込みを隠す</span></label>
+        <b>POV</b><span>首にかけて一人称で撮影。背景は「周辺＋奥行き」方式で暗くする</span></label>
     </div>
-    <div class="card opts">
-      <label class="row"><span>本人の顔を隠す</span><input type="checkbox" id="optHideSelf"></label>
-      <label class="row"><span>映り込み（鏡・シンバル）を隠す</span><input type="checkbox" id="optHideRefl" checked></label>
-      <label class="row"><span>解析の細かさ</span>
-        <select id="optPrecision"><option value="standard">標準</option><option value="high">高精度（遅い）</option></select></label>
-    </div>
-    <button id="btnAnalyze" class="big-btn primary">顔を探す</button>
+    <button id="btnToEdit" class="big-btn primary">編集へ</button>
     <button id="btnBackHome" class="link-btn center-block">別の動画を選ぶ</button>
   </section>
 
-  <!-- 解析中 -->
-  <section id="secAnalyze" class="screen" hidden>
-    <p class="center">顔を探しています…</p>
-    <div class="progress"><div id="anaBar"></div></div>
-    <p class="center small muted" id="anaText">準備中</p>
-    <button id="btnCancelAnalyze" class="link-btn center-block">中止</button>
-  </section>
-
-  <!-- 3. 確認・修正 -->
+  <!-- 3. 編集 -->
   <section id="secEdit" class="screen" hidden>
-    <div class="stage-wrap"><canvas id="stage"></canvas></div>
+    <div class="stage-wrap">
+      <canvas id="stage"></canvas>
+      <button id="btnCompare" class="compare-btn">押して比較</button>
+      <div id="lassoBanner" class="lasso-banner" hidden>ドラムと自分がいる範囲を、指でぐるっと囲んでください</div>
+    </div>
     <div class="transport">
       <button id="btnPlay" class="icon-btn wide">再生</button>
       <button id="btnStepBack" class="icon-btn" aria-label="1コマ戻る">◀</button>
@@ -81,33 +71,84 @@
       <span id="timeText" class="mono small">0:00.0</span>
       <button id="btnMute" class="icon-btn">音あり</button>
     </div>
-    <input type="range" id="seek" min="0" max="1000" value="0" step="1">
+    <input type="range" id="seek" min="0" max="10000" value="0" step="1">
     <div id="timeline" class="timeline"></div>
 
-    <div class="tools">
-      <button id="btnAddFix" class="chip">＋固定キャラ</button>
-      <button id="btnAddRect" class="chip">＋塗りつぶし四角</button>
-      <label class="chip toggle"><input type="checkbox" id="edHideSelf"> 本人</label>
-      <label class="chip toggle"><input type="checkbox" id="edHideRefl"> 映り込み</label>
+    <div class="tabs" role="tablist">
+      <button class="tab on" data-tab="stamp">スタンプ</button>
+      <button class="tab" data-tab="bg">背景</button>
+      <button class="tab" data-tab="trim">頭出し</button>
     </div>
 
-    <div id="selPanel" class="card sel" hidden>
-      <div class="sel-head"><b id="selTitle"></b><button id="selClose" class="link-btn">閉じる</button></div>
-      <div class="small" id="selRange"></div>
-      <div class="sel-btns">
-        <button id="selStart" class="chip">開始＝今</button>
-        <button id="selEnd" class="chip">終了＝今</button>
-        <button id="selToEnd" class="chip">最後まで</button>
-        <button id="selFix" class="chip">この範囲で固定</button>
-        <button id="selDisable" class="chip warn">この顔を隠さない</button>
-        <button id="selDelete" class="chip warn">削除</button>
+    <!-- スタンプ -->
+    <div id="tabStamp" class="tabpanel">
+      <div class="small muted">スタンプを追加（今の再生位置から最後まで表示）</div>
+      <div id="addStrip" class="add-strip"></div>
+      <div id="stampList" class="stamp-list"></div>
+      <div id="stampPanel" class="card" hidden>
+        <div class="sel-head">
+          <b id="stTitle"></b>
+          <button id="stClose" class="link-btn">閉じる</button>
+        </div>
+        <div class="row" id="stCharRow"><span>キャラ</span><select id="stChar"></select></div>
+        <div id="stRectRow" hidden>
+          <div class="row"><span>色</span>
+            <select id="stColor"><option value="#141414">黒</option><option value="#5a5a5a">グレー</option><option value="#e8e8e4">白</option><option value="#3a3550">紫</option></select></div>
+          <div class="row"><span>縦横</span><input type="range" id="stAspect" min="0.3" max="3" step="0.05"></div>
+        </div>
+        <div class="small">表示：<span id="stRange" class="mono"></span></div>
+        <div id="keyBar" class="keybar"></div>
+        <div class="sel-btns">
+          <button id="kPrev" class="chip">◀ 前の◆</button>
+          <button id="kNext" class="chip">次の◆ ▶</button>
+          <button id="kDel" class="chip warn">この◆を削除</button>
+        </div>
+        <div class="sel-btns">
+          <button id="stStart" class="chip">開始＝今</button>
+          <button id="stEnd" class="chip">終了＝今</button>
+          <button id="stToEnd" class="chip">最後まで</button>
+          <button id="stDup" class="chip">複製</button>
+          <button id="stDelete" class="chip warn">削除</button>
+        </div>
+        <p class="small muted">再生位置を変えてスタンプを動かすと◆（キーフレーム）が自動で付き、◆の間はなめらかに移動します。2本指で拡大・回転、右下の青い丸でも拡大・回転できます。</p>
       </div>
-      <p class="small muted" id="selHelp"></p>
     </div>
 
-    <h2 class="h2">確認リスト <span id="issueCount" class="badge"></span></h2>
-    <p class="small muted">検出が怪しかった場所です。タップで移動して確認し、問題なければチェック。</p>
-    <ul id="issueList" class="issues"></ul>
+    <!-- 背景 -->
+    <div id="tabBg" class="tabpanel" hidden>
+      <label class="row"><span>背景を自然に暗くする</span><input type="checkbox" id="bgOn"></label>
+      <div class="row"><span>方式</span>
+        <div class="seg"><button data-mode="fixed" class="segbtn">固定（なぞる）</button><button data-mode="pov" class="segbtn">POV（奥行き）</button></div></div>
+      <div id="bgFixed">
+        <div class="sel-btns">
+          <button id="btnLasso" class="chip">範囲をなぞる</button>
+          <button id="btnLassoClear" class="chip warn">消す</button>
+        </div>
+        <p class="small muted" id="lassoInfo"></p>
+      </div>
+      <div id="bgPov" hidden>
+        <p class="small" id="depthStatus"></p>
+        <button id="btnDepth" class="chip">奥行きを解析</button>
+      </div>
+      <div class="row"><span>暗さ</span><input type="range" id="bgStrength" min="0" max="100" step="1"><span id="bgStrengthVal" class="mono small"></span></div>
+      <p class="small muted" id="bgAuto"></p>
+      <p class="small muted">映像の右下「押して比較」を押している間は、暗くする前の映像になります。</p>
+    </div>
+
+    <!-- 頭出し -->
+    <div id="tabTrim" class="tabpanel" hidden>
+      <label class="row"><span>最初の一発に合わせて頭を切る</span><input type="checkbox" id="trimOn"></label>
+      <p class="small" id="trimInfo">音声を調べています…</p>
+      <div class="row"><span>一発の何秒前から</span><input type="range" id="trimLead" min="0" max="1" step="0.01"><span id="trimLeadVal" class="mono small"></span></div>
+      <div class="sel-btns">
+        <button id="trimEarlier" class="chip">−0.05秒</button>
+        <button id="trimLater" class="chip">＋0.05秒</button>
+        <button id="trimHere" class="chip">今の位置から開始</button>
+        <button id="trimAuto" class="chip">自動に戻す</button>
+        <button id="trimPlay" class="chip">開始位置から再生</button>
+      </div>
+      <p class="small muted">原曲はTikTokの投稿画面で追加してください（アプリはドラムの音だけで書き出します）。</p>
+    </div>
 
     <button id="btnToExport" class="big-btn primary">書き出しへ</button>
   </section>
@@ -130,7 +171,7 @@
       <button id="btnShare" class="big-btn primary">共有（TikTok へ）</button>
       <button id="btnSave" class="big-btn">ファイルに保存</button>
     </div>
-    <button id="btnBackEdit" class="link-btn center-block">確認に戻る</button>
+    <button id="btnBackEdit" class="link-btn center-block">編集に戻る</button>
     <button id="btnRestart" class="link-btn center-block">最初から</button>
   </section>
 </main>

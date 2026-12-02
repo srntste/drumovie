@@ -1,4 +1,6 @@
 Third-party files in vendor/ and models/:
 - mediabunny (MPL-2.0) — vendor/mediabunny.mjs, license: vendor/mediabunny-LICENSE
 - @mediapipe/tasks-vision 1.2.3 (Apache-2.0) — vendor/mediapipe/
-- MediaPipe Face Landmarker model (Apache-2.0) — models/face_landmarker.task
+- MediaPipe Selfie Segmenter model (Apache-2.0) — models/selfie_segmenter.tflite
+- onnxruntime-web 1.31.1 (MIT) — vendor/ort/
+- Depth Anything V2 Small, ONNX int8 by onnx-community (Apache-2.0) — models/depth_anything_v2_small_q8.onnx
