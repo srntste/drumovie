@@ -1,7 +1,7 @@
 import { loadSettings, saveSettings } from './storage.js';
 import { openVideo } from './media.js';
 import { drawOverlay } from './render.js';
-import { BLUR, createRegion, ensureKey, visibleAt, hitRegion, handlePos, clampSize } from './blur.js';
+import { BLUR, createRegion, ensureKey, visibleAt, hitRegion, handles, clampSize, clampAspect } from './blur.js';
 import { songBox, FONTS, loadFont } from './songtext.js';
 import { findFirstHit, LEAD } from './audio.js';
 import { exportVideo, share } from './export.js';
@@ -279,10 +279,13 @@ stage.onpointerdown = (ev) => {
     return;
   }
   if (sel && visibleAt(sel, t)) {
-    const h = handlePos(sel, t, fr);
-    if (Math.hypot(p.x - h.x, p.y - h.y) <= BLUR.HANDLE_R * dpr) {
-      gesture = { type: 'size', rg: sel, t, p0: p, c: { x: h.g.cx, y: h.g.cy } };
-      return;
+    const hs = handles(sel, t, fr);
+    for (const type of ['size', 'w', 'h']) {
+      const h = hs[type];
+      if (Math.hypot(p.x - h.x, p.y - h.y) <= BLUR.HANDLE_R * dpr) {
+        gesture = { type, rg: sel, t, p0: p, c: { x: hs.g.cx, y: hs.g.cy } };
+        return;
+      }
     }
   }
   const hit = regions.findLast((rg) => visibleAt(rg, t) && hitRegion(rg, t, fr, p.x, p.y));
@@ -314,6 +317,11 @@ stage.onpointermove = (ev) => {
     k.y = b.y + (p.y - g.p0.y) / fr.h;
   } else if (g.type === 'size') {
     k.s = clampSize(b.s * Math.hypot(p.x - g.c.x, p.y - g.c.y) / Math.max(1, Math.hypot(g.p0.x - g.c.x, g.p0.y - g.c.y)));
+  } else if (g.type === 'w') { // 横幅だけ変える（高さはそのまま）
+    k.s = clampSize(b.s * Math.abs(p.x - g.c.x) / Math.max(1, g.p0.x - g.c.x));
+    k.a = clampAspect(b.a * b.s / k.s);
+  } else if (g.type === 'h') { // 高さだけ変える
+    k.a = clampAspect(b.a * Math.abs(p.y - g.c.y) / Math.max(1, g.p0.y - g.c.y));
   } else if (pointers.size >= 2) {
     const [a, c] = pointers.values();
     k.s = clampSize(b.s * Math.hypot(c.x - a.x, c.y - a.y) / Math.max(1, g.d0));

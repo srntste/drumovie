@@ -1,4 +1,4 @@
-// ぼかし（楕円）とキーフレーム。x,y は映像比の中心、s は映像幅に対する楕円の幅。
+// ぼかし（楕円）とキーフレーム。x,y は映像比の中心、s は映像幅に対する楕円の幅、a は高さ/幅。
 //
 // 復元できないぼかし：
 //   1) 範囲を「横 CELLS マス」まで縮小（細部の情報がここで消える）
@@ -10,7 +10,9 @@ export const BLUR = {
   CELLS: [7, 6, 5, 4, 3], // 強さ1〜5 → 楕円の横幅のマス数
   NOISE: 18,
   MARGIN: 1.15,
-  ASPECT: 1.3,            // 高さ/幅（顔に合わせて縦長）
+  ASPECT: 1.3,            // 新しいぼかしの高さ/幅（顔に合わせて縦長）
+  MIN_ASPECT: 0.2,
+  MAX_ASPECT: 5,
   SIZE: 0.3,
   MIN_SIZE: 0.03,
   MAX_SIZE: 1.5,
@@ -23,7 +25,7 @@ export function createRegion(t, duration) {
   return {
     id: nextId++, start: t, end: duration,
     seed: Math.floor(Math.random() * 1e9),
-    keys: [{ t, x: 0.5, y: 0.3, s: BLUR.SIZE }],
+    keys: [{ t, x: 0.5, y: 0.3, s: BLUR.SIZE, a: BLUR.ASPECT }],
   };
 }
 
@@ -34,7 +36,7 @@ export function valueAt(rg, t) {
   let i = 0;
   while (k[i + 1].t <= t) i++;
   const a = k[i], b = k[i + 1], u = (t - a.t) / (b.t - a.t);
-  return { t, x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, s: a.s + (b.s - a.s) * u };
+  return { t, x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, s: a.s + (b.s - a.s) * u, a: a.a + (b.a - a.a) * u };
 }
 
 /** 時刻 t（半フレーム以内）のキーを返す。なければ今の値で作る */
@@ -49,11 +51,12 @@ export function ensureKey(rg, t, fps) {
 
 export const visibleAt = (rg, t) => t >= rg.start && t <= rg.end;
 export const clampSize = (s) => Math.max(BLUR.MIN_SIZE, Math.min(BLUR.MAX_SIZE, s));
+export const clampAspect = (a) => Math.max(BLUR.MIN_ASPECT, Math.min(BLUR.MAX_ASPECT, a));
 
 export function geometry(rg, t, fr) {
   const v = valueAt(rg, t);
   const hw = (v.s * fr.w) / 2;
-  return { cx: fr.x + v.x * fr.w, cy: fr.y + v.y * fr.h, hw, hh: hw * BLUR.ASPECT };
+  return { cx: fr.x + v.x * fr.w, cy: fr.y + v.y * fr.h, hw, hh: hw * v.a };
 }
 
 const small = document.createElement('canvas');
@@ -110,10 +113,10 @@ export function hitRegion(rg, t, fr, px, py) {
   return ((px - g.cx) / (g.hw + 8)) ** 2 + ((py - g.cy) / (g.hh + 8)) ** 2 <= 1;
 }
 
-/** 右下の大きさハンドルの位置 */
-export function handlePos(rg, t, fr) {
+/** つまみの位置：右下＝全体の大きさ、右＝横幅、下＝高さ */
+export function handles(rg, t, fr) {
   const g = geometry(rg, t, fr);
-  return { x: g.cx + g.hw, y: g.cy + g.hh, g };
+  return { g, size: { x: g.cx + g.hw, y: g.cy + g.hh }, w: { x: g.cx + g.hw, y: g.cy }, h: { x: g.cx, y: g.cy + g.hh } };
 }
 
 export function drawSelection(ctx, rg, t, fr, dpr) {
@@ -128,5 +131,13 @@ export function drawSelection(ctx, rg, t, fr, dpr) {
   ctx.beginPath();
   ctx.arc(g.cx + g.hw, g.cy + g.hh, 11 * dpr, 0, Math.PI * 2);
   ctx.fill();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#fff';
+  for (const [x, y] of [[g.cx + g.hw, g.cy], [g.cx, g.cy + g.hh]]) {
+    ctx.beginPath();
+    ctx.arc(x, y, 8 * dpr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
   ctx.restore();
 }

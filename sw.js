@@ -1,6 +1,6 @@
 // オフラインでも動くように、アプリ本体を端末にキャッシュする。
 // 本体は更新をすぐ反映するためネット優先。フォントは大きく変わらないのでキャッシュ優先（初回に使ったときに保存）。
-const VERSION = 'drumovie-v5';
+const VERSION = 'drumovie-v6';
 const FONTS = 'drumovie-fonts'; // アプリを更新しても消さない
 const ASSETS = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest',
