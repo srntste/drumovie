@@ -1,7 +1,7 @@
 // 設定は端末内（localStorage）に保存。読み書きは必ず try/catch。
 import { SONG } from './songtext.js';
 
-const KEY = 'drumovie.settings.v2';
+const KEY = 'drumovie.settings.v3';
 
 export function loadSettings() {
   let s = {};

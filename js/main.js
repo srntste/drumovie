@@ -2,7 +2,7 @@ import { loadSettings, saveSettings } from './storage.js';
 import { openVideo } from './media.js';
 import { drawOverlay } from './render.js';
 import { BLUR, createRegion, ensureKey, visibleAt, hitRegion, handlePos, clampSize } from './blur.js';
-import { songBox } from './songtext.js';
+import { songBox, FONTS, loadFont } from './songtext.js';
 import { findFirstHit, LEAD } from './audio.js';
 import { exportVideo, share } from './export.js';
 
@@ -132,6 +132,7 @@ for (const b of document.querySelectorAll('.tab')) {
 function enterEdit() {
   show('secEdit');
   layoutStage();
+  useFont();
   renderBlur(); renderSong(); renderTrim(); renderTimeline();
 }
 
@@ -204,6 +205,15 @@ function renderSong() {
   $('songArtist').value = song.artist;
   for (const b of document.querySelectorAll('#colorSeg button')) b.classList.toggle('on', b.dataset.c === settings.style.color);
   $('songSize').value = String(settings.style.size);
+  const fl = $('fontList');
+  fl.innerHTML = '';
+  for (const f of FONTS) {
+    const b = document.createElement('button');
+    b.className = 'chip' + (f.id === settings.style.font ? ' on' : '');
+    b.textContent = f.name;
+    b.onclick = () => { settings.style.font = f.id; persist(); renderSong(); useFont(); };
+    fl.append(b);
+  }
   const list = $('tplList');
   list.innerHTML = '';
   settings.templates.forEach((tp, i) => {
@@ -211,13 +221,18 @@ function renderSong() {
     w.className = 'tpl';
     const a = document.createElement('button');
     a.textContent = tp.name;
-    a.onclick = () => { settings.style = { ...tp.style }; persist(); renderSong(); draw(); };
+    a.onclick = () => { settings.style = { ...tp.style }; persist(); renderSong(); useFont(); };
     const x = document.createElement('button');
     x.className = 'x'; x.textContent = '×';
     x.onclick = () => { if (confirm(`テンプレ「${tp.name}」を削除しますか？`)) { settings.templates.splice(i, 1); persist(); renderSong(); } };
     w.append(a, x);
     list.append(w);
   });
+}
+/** 今のフォントを読み込んでから描き直す */
+function useFont() {
+  draw();
+  loadFont(settings.style.font).then(draw, () => alert('フォントを読み込めませんでした。ネットにつながっているときにもう一度選んでください。'));
 }
 $('songTitle').oninput = (e) => { song.title = e.target.value; draw(); };
 $('songArtist').oninput = (e) => { song.artist = e.target.value; draw(); };
@@ -342,6 +357,7 @@ $('btnToExport').onclick = async () => {
   abort = new AbortController();
   try { wakeLock = await navigator.wakeLock.request('screen'); } catch { /* 非対応なら無視 */ }
   try {
+    await loadFont(settings.style.font);
     const t0 = performance.now();
     const blob = await exportVideo(video.file, scene(), {
       start: trimStart(),

@@ -1,6 +1,7 @@
 // オフラインでも動くように、アプリ本体を端末にキャッシュする。
-// 更新をすぐ反映するため、ネット優先・だめならキャッシュ。
-const VERSION = 'drumovie-v4';
+// 本体は更新をすぐ反映するためネット優先。フォントは大きく変わらないのでキャッシュ優先（初回に使ったときに保存）。
+const VERSION = 'drumovie-v5';
+const FONTS = 'drumovie-fonts'; // アプリを更新しても消さない
 const ASSETS = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest',
   'js/main.js', 'js/storage.js', 'js/media.js', 'js/blur.js', 'js/songtext.js', 'js/render.js', 'js/export.js', 'js/audio.js',
@@ -14,14 +15,18 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+    .then((keys) => Promise.all(keys.filter((k) => k !== VERSION && k !== FONTS).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', (e) => {
-  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
-  e.respondWith(fetch(e.request).then((res) => {
-    if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(e.request, copy)); }
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  const isFont = url.pathname.includes('/fonts/');
+  const net = () => fetch(e.request).then((res) => {
+    if (res.ok) { const copy = res.clone(); caches.open(isFont ? FONTS : VERSION).then((c) => c.put(e.request, copy)); }
     return res;
-  }).catch(() => caches.match(e.request, { ignoreSearch: true })));
+  });
+  if (isFont) e.respondWith(caches.match(e.request).then((hit) => hit || net()));
+  else e.respondWith(net().catch(() => caches.match(e.request, { ignoreSearch: true })));
 });

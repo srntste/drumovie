@@ -1,2 +1,3 @@
 Third-party files in vendor/:
 - mediabunny (MPL-2.0) — vendor/mediabunny.mjs, license: vendor/mediabunny-LICENSE
+- Fonts in fonts/ (Dela Gothic One, RocknRoll One, Reggae One, Mochiy Pop One, DotGothic16, Rampart One; SIL OFL 1.1) — converted to WOFF2, license: fonts/OFL.txt
