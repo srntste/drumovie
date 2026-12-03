@@ -1,17 +1,16 @@
 {
   "name": "Drumovie",
   "short_name": "Drumovie",
-  "description": "ドラム演奏動画の顔をオリジナルキャラで隠す",
+  "description": "ドラム演奏動画の顔をぼかして、曲名を入れる",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#151517",
-  "theme_color": "#151517",
+  "background_color": "#f3f6fb",
+  "theme_color": "#f3f6fb",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
   ]
 }

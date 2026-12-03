@@ -1,37 +1,18 @@
-// 端末内（localStorage）保存。読み書きは必ず try/catch。
-const KEY = 'drumovie.settings.v1';
+// 設定は端末内（localStorage）に保存。読み書きは必ず try/catch。
+import { SONG } from './songtext.js';
 
-export const DEFAULT_SETTINGS = {
-  dailyMode: 'cycle',        // 'cycle'（6日で一周）| 'random'（日付シード）
-  specialDays: [],           // [{ date: 'MM-DD' または 'YYYY-MM-DD', char: 'porta'|...|'all', note: '' }]
-  todayOverride: null,       // { date: 'YYYY-MM-DD', char: 'porta'|...|'all' }
-  logo: { enabled: false, text: '', position: 'br' }, // 'tl' | 'tr' | 'bl' | 'br'
-  precision: 'standard',     // 'standard' | 'high'
-};
+const KEY = 'drumovie.settings.v2';
 
 export function loadSettings() {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return structuredClone(DEFAULT_SETTINGS);
-    const s = JSON.parse(raw);
-    return {
-      ...structuredClone(DEFAULT_SETTINGS),
-      ...s,
-      logo: { ...DEFAULT_SETTINGS.logo, ...(s.logo || {}) },
-      specialDays: Array.isArray(s.specialDays) ? s.specialDays : [],
-    };
-  } catch (e) {
-    console.warn('設定の読み込みに失敗', e);
-    return structuredClone(DEFAULT_SETTINGS);
-  }
+  let s = {};
+  try { s = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* 初期値で動く */ }
+  return {
+    strength: s.strength || 1,
+    style: { ...SONG.DEFAULT_STYLE, ...s.style },        // 曲名の見た目（位置・大きさ・色）
+    templates: Array.isArray(s.templates) ? s.templates : [], // [{ name, style }]
+  };
 }
 
 export function saveSettings(s) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(s));
-    return true;
-  } catch (e) {
-    console.warn('設定の保存に失敗', e);
-    return false;
-  }
+  try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* 保存できなくても動く */ }
 }
